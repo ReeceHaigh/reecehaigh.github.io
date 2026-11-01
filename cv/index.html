@@ -1,0 +1,225 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark">
+<meta name="theme-color" content="#0b0d10">
+<title>CV - Reece Haigh</title>
+<meta name="description" content="Reece Haigh's CV: IT systems and support background (former System Administrator), four years managing a pub, now looking for IT Support or Systems Administration roles.">
+<link rel="canonical" href="https://reecehaigh.com/cv/">
+<link rel="icon" href="/favicon.ico">
+<link rel="stylesheet" href="/tools/tools.css">
+<style>
+  main.cv { padding-bottom: 72px; }
+  .cv .page-head { padding-bottom: 12px; }
+  .meta { margin: 14px 0 0; display: flex; flex-wrap: wrap; gap: 8px 18px; color: var(--muted); font-size: 14.5px; }
+  .meta a { color: var(--accent); }
+  .actions { margin-top: 20px; }
+
+  section.cv-sec { margin-top: 36px; }
+  section.cv-sec > h2 {
+    margin: 0 0 16px;
+    font-size: 13px;
+    letter-spacing: .08em;
+    text-transform: uppercase;
+    color: var(--muted);
+    font-weight: 600;
+  }
+  .summary p { margin: 0 0 12px; max-width: 70ch; }
+  .summary p:last-child { margin-bottom: 0; }
+
+  .job { padding: 18px 20px; }
+  .job + .job { margin-top: 12px; }
+  .job h3 { margin: 0; font-size: 18px; line-height: 1.3; }
+  .job .where { margin: 2px 0 0; color: var(--muted); font-size: 14.5px; }
+  .job .when { margin: 2px 0 0; color: var(--accent); font-size: 13.5px; }
+  .job ul { margin: 12px 0 0; padding-left: 20px; color: #d3d7dd; font-size: 14.5px; }
+  .job ul li + li { margin-top: 4px; }
+  .job p.note { margin: 12px 0 0; color: #d3d7dd; font-size: 14.5px; }
+
+  .compact { display: grid; gap: 8px; }
+  .compact .row-item { display: flex; justify-content: space-between; gap: 16px; padding: 10px 0; border-bottom: 1px solid var(--border); font-size: 14.5px; }
+  .compact .row-item:last-child { border-bottom: 0; }
+  .compact .row-item span + span { color: var(--muted); white-space: nowrap; }
+
+  .two { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr)); gap: 16px; }
+  .chips { display: flex; flex-wrap: wrap; gap: 8px; margin: 0; padding: 0; list-style: none; }
+  .chips li { padding: 4px 12px; border-radius: 999px; background: var(--panel-2); border: 1px solid var(--border); font-size: 13.5px; }
+
+  .proj { color: var(--accent); }
+
+  @media (max-width: 560px) {
+    .compact .row-item { flex-direction: column; gap: 2px; }
+    .compact .row-item span + span { white-space: normal; }
+  }
+
+  /* Print / save as PDF: light, ink-friendly, no site chrome */
+  @media print {
+    :root { color-scheme: light; --bg: #fff; --panel: #fff; --panel-2: #f2f3f5; --border: #d0d4da; --text: #111; --muted: #555; --accent: #0b6b4a; }
+    body { background: #fff; color: #111; font-size: 11.5pt; }
+    .topbar, footer.site, .actions { display: none; }
+    .wrap { max-width: none; padding: 0; }
+    .page-head { padding-top: 0; }
+    .job, .panel { break-inside: avoid; border-color: #d0d4da; }
+    .job ul, .job p.note { color: #222; }
+    a { text-decoration: none; }
+    .print-url { display: inline !important; }
+  }
+  .print-url { display: none; }
+</style>
+</head>
+<body>
+  <header class="topbar">
+    <div class="wrap">
+      <a class="home" href="/">reecehaigh.com</a>
+      <a href="/">&larr; Home</a>
+    </div>
+  </header>
+
+  <main class="wrap cv">
+    <div class="page-head">
+      <span class="eyebrow">Curriculum vitae</span>
+      <h1 class="title">Reece Haigh</h1>
+      <p class="lead">Systems administration and IT support background, with four years of hands-on management in hospitality. Looking for IT Support or Systems Administration roles.</p>
+      <p class="meta">
+        <span>North East England, UK</span>
+        <a href="https://uk.linkedin.com/in/reecehaigh" target="_blank" rel="noopener">linkedin.com/in/reecehaigh</a>
+        <span class="print-url">reecehaigh.com</span>
+      </p>
+      <div class="row actions">
+        <a class="btn btn-primary" href="https://uk.linkedin.com/in/reecehaigh" target="_blank" rel="noopener">View on LinkedIn</a>
+        <a class="btn" href="https://docs.google.com/forms/d/e/1FAIpQLSe7Mr6SjwVwAm-2aYAWII3HgzW2SLXVkrlNwrzbMGSltGF33w/viewform?usp=sf_link" target="_blank" rel="noopener">Get in touch</a>
+        <button class="btn" type="button" id="print">Save as PDF</button>
+      </div>
+    </div>
+
+    <section class="cv-sec summary" aria-labelledby="h-sum">
+      <h2 id="h-sum">Summary</h2>
+      <p>Motivated and adaptable, with a strong background in IT systems and hospitality management. For four years I managed The Turks Head in Darlington, covering day-to-day operations, staff management and customer service while maintaining the technical systems that kept the business running.</p>
+      <p>I've also been trusted to open and manage several other venues, coordinating everything from setup and staffing to implementing efficient digital and operational processes. That has built my leadership, problem-solving and organisational skills, and my ability to stay calm and effective in fast-paced environments.</p>
+      <p>My foundation in IT Networking and Systems Support (Level 3, ITEC) and ongoing CCNA studies keep me close to the technical side, with a solid understanding of both infrastructure and end-user needs. I'm now looking to bring my technical expertise and management experience together in IT Support, Systems Administration, or a role that values both operational and digital problem-solving.</p>
+    </section>
+
+    <section class="cv-sec" aria-labelledby="h-exp">
+      <h2 id="h-exp">Experience</h2>
+
+      <article class="panel job">
+        <h3>Retail Operations Associate</h3>
+        <p class="where">River Island, United Kingdom</p>
+        <p class="when">October 2025 - Present</p>
+      </article>
+
+      <article class="panel job">
+        <h3>Manager</h3>
+        <p class="where">The Turks Head, Darlington</p>
+        <p class="when">December 2021 - September 2025</p>
+        <ul>
+          <li>Ran day-to-day operations, staff management and customer service</li>
+          <li>Maintained the technical systems that keep the business running</li>
+        </ul>
+      </article>
+
+      <article class="panel job">
+        <h3>Manager (venue openings and cover)</h3>
+        <p class="where">Stag Inn, Stockton-on-Tees &middot; White Swan, Huddersfield &middot; The Cheshire Inn, Crewe &middot; Cricketts Inn, Swadlincote</p>
+        <p class="when">September 2021 - August 2023, short-term roles</p>
+        <p class="note">Opened and managed several other venues alongside the main role, from setup and staffing through to digital and operational processes.</p>
+      </article>
+
+      <article class="panel job">
+        <h3>System Administrator</h3>
+        <p class="where">CVO Fire, Newton Aycliffe</p>
+        <p class="when">April 2014 - September 2021</p>
+        <ul>
+          <li>Maintained Microsoft Server</li>
+          <li>Ran network backups, cloud and off-site</li>
+          <li>Provided user support, through the helpdesk and remotely</li>
+          <li>Updated company websites (WordPress, HTML)</li>
+          <li>Managed cloud IT systems: Google Apps for Business, Office 365 and a CRM</li>
+          <li>Kept all IT systems maintained and improved where needed</li>
+          <li>Liaised with external providers to minimise the risk of downtime</li>
+        </ul>
+      </article>
+
+      <article class="panel job">
+        <h3>Freelance Web Editor</h3>
+        <p class="where">PeoplePerHour</p>
+        <p class="when">August 2013 - September 2021</p>
+      </article>
+
+      <article class="panel job">
+        <h3>Bartender, progressing to Bar Manager</h3>
+        <p class="where">The Forresters Arms, Coatham Mundeville, Darlington</p>
+        <p class="when">March 2017 - August 2019</p>
+        <p class="note">Started as a weekend bartender and became bar manager.</p>
+      </article>
+
+      <article class="panel job">
+        <h3>Admin</h3>
+        <p class="where">Yuma Gold Ltd</p>
+        <p class="when">April 2014 - December 2015</p>
+        <ul>
+          <li>Updated the website for new fires as they were released, and managed stock levels</li>
+          <li>Processed orders and managed paperwork through the business</li>
+          <li>Resolved customer issues and made changes to items or the website as required</li>
+        </ul>
+      </article>
+    </section>
+
+    <div class="two">
+      <section class="cv-sec" aria-labelledby="h-edu">
+        <h2 id="h-edu">Education</h2>
+        <div class="panel compact">
+          <div class="row-item"><span>Cisco IT Essentials, IT (ITEC)</span><span>2015 - 2016</span></div>
+          <div class="row-item"><span>IT, Information Technology (Darlington College)</span><span>2010 - 2013</span></div>
+          <div class="row-item"><span>8 GCSEs including Maths, English, Science, IT and Business Studies</span><span>2005 - 2010</span></div>
+        </div>
+      </section>
+
+      <section class="cv-sec" aria-labelledby="h-cert">
+        <h2 id="h-cert">Certifications</h2>
+        <div class="panel compact">
+          <div class="row-item"><span>Level 3 Extended National Diploma in IT Networking and Systems Support</span></div>
+          <div class="row-item"><span>Google Analytics Advanced Certification (The Digital Garage)</span></div>
+          <div class="row-item"><span>Bing Ads Accredited Professional</span></div>
+          <div class="row-item"><span>Functional Skills English Level 2</span></div>
+          <div class="row-item"><span>CCNA (currently studying)</span></div>
+        </div>
+      </section>
+    </div>
+
+    <section class="cv-sec" aria-labelledby="h-skills">
+      <h2 id="h-skills">Skills</h2>
+      <ul class="chips">
+        <li>Microsoft Server</li>
+        <li>Windows</li>
+        <li>Office 365</li>
+        <li>Google Workspace</li>
+        <li>Helpdesk and remote support</li>
+        <li>Network backups</li>
+        <li>WordPress and HTML</li>
+        <li>CRM systems</li>
+        <li>Photoshop</li>
+        <li>Retail</li>
+        <li>Team management</li>
+        <li>Supplier liaison</li>
+      </ul>
+    </section>
+
+    <section class="cv-sec" aria-labelledby="h-proj">
+      <h2 id="h-proj">Projects</h2>
+      <div class="panel">
+        <p style="margin:0;max-width:70ch;">This website is a portfolio of things I build in my own time: a <a class="proj" href="/radio/">self-hosted internet radio player</a>, <a class="proj" href="/tools/">a set of small browser-based tools</a>, all running on infrastructure I built and maintain myself.</p>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site">&copy; <span id="year"></span> Reece Haigh</footer>
+
+  <script>
+    document.getElementById('year').textContent = new Date().getFullYear();
+    document.getElementById('print').addEventListener('click', function () { window.print(); });
+  </script>
+</body>
+</html>
