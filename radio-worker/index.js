@@ -19,6 +19,10 @@
 //  - a rejected Plex token now returns a clean 401 (the app signs out on it)
 //  - a failed request is retried once with a fresh discovery (flaky relay nodes),
 //    and a 502 now says why (no addresses are ever included in the message)
+//  - Cloudflare 52x errors (e.g. 525, TLS handshake to the server failed) now count
+//    as a broken route: it is avoided for 10 min, discovery runs again, and if
+//    nothing works the error says which kind of connection (relay/direct) failed
+//  - relay connections are tried first; direct ones start 2s later as a fallback
 //  - optional lock to one server via env.PLEX_MACHINE_ID
 //  - CORS limited to https://reecehaigh.com
 //
@@ -31,10 +35,17 @@ const BASE_TTL = 3600;              // seconds a resolved server is trusted
 const STALE_TTL = 86400;            // seconds an expired entry may still be used if discovery fails
 const PROBE_TIMEOUT = 10000;        // ms — relay nodes are slow to first byte
 const METHODS = new Set(["GET", "HEAD", "PUT", "POST", "DELETE"]);
+const DIRECT_DELAY = 2000;          // ms head start given to relay connections before direct ones are tried
+const BAD_TTL = 10 * 60 * 1000;     // ms a route that just failed is avoided
+// Gateway-style failures that mean "this route is broken" (502/504, and Cloudflare's
+// own 52x errors such as 525 = TLS handshake to the server failed). A 401 is retried
+// too (rotated per-server token) but doesn't mark the route as bad.
+const ROUTE_FAIL = new Set([502, 504, 520, 521, 522, 523, 524, 525, 526, 527]);
 
 // Per-isolate memory: resolved servers by token hash, and in-flight discoveries.
 const memo = new Map();      // hash -> { base, token, at }
 const inflight = new Map();  // hash -> Promise<result|null|{unauthorized}>
+const bad = new Map();       // base URL -> time it last failed
 
 export default {
   async fetch(request, env, ctx) {
@@ -74,7 +85,7 @@ async function proxy(request, env, url, plexPath, callerToken, clientId, ctx, re
     // Say *why*, so a 502 in the browser is diagnosable. Labels only — no addresses.
     return text(`Could not reach the Plex server:\n- ${resolved.failed.join("\n- ")}`, 502, request);
   }
-  const { base, token: upstreamToken } = resolved;
+  const { base, token: upstreamToken, kind } = resolved;
 
   const target = new URL(base + plexPath);
   for (const [k, v] of url.searchParams) target.searchParams.set(k, v);
@@ -112,9 +123,15 @@ async function proxy(request, env, url, plexPath, callerToken, clientId, ctx, re
   // the server was only just resolved: a relay node can pass the quick /identity
   // probe and still fail the real request, and a second discovery often lands
   // on a working one. A 503 is Plex being busy, not a dead route, so no retry.
-  if (canRetry && [401, 502, 504].includes(upstream.status)) {
+  const routeFailed = ROUTE_FAIL.has(upstream.status);
+  if (routeFailed) bad.set(base, Date.now()); // skip this route when re-discovering
+  if (canRetry && (routeFailed || upstream.status === 401)) {
     await forget(callerToken);
     return proxy(request, env, url, plexPath, callerToken, clientId, ctx, retriesLeft - 1);
+  }
+  if (routeFailed) {
+    // Out of retries: say which kind of route failed rather than passing on a bare 52x.
+    return text(`Could not get a good answer from your Plex server via the ${kind || "unknown"} connection (HTTP ${upstream.status}${upstream.status === 525 ? " — TLS handshake to the server failed" : ""}).`, 502, request);
   }
 
   const headers = new Headers(upstream.headers);
@@ -152,7 +169,7 @@ async function resolveBase(env, callerToken, clientId, ctx) {
     p = discover(env, callerToken, clientId)
       .then((found) => {
         if (found && found.base) {
-          const entry = { base: found.base, token: found.token, at: Date.now() };
+          const entry = { base: found.base, token: found.token, kind: found.kind, at: Date.now() };
           memo.set(hash, entry);
           ctx.waitUntil(writeEdgeCache(hash, entry));
         }
@@ -225,29 +242,38 @@ async function discover(env, callerToken, clientId) {
       seen.add(c.uri);
       conns.push(c);
     }
+    // Prefer routes that haven't just failed. If *every* route failed recently,
+    // try them all anyway, so a brief outage can't lock the Worker out for 10 min.
+    const recentlyBad = (c) => Date.now() - (bad.get(c.uri.replace(/\/$/, "")) || 0) < BAD_TTL;
+    const fresh = conns.filter((c) => !recentlyBad(c));
+    const candidates = fresh.length ? fresh : conns;
     if (!conns.length) {
       failures.push("server is online but advertises no relay or remote connection — enable Remote Access / Relay in Plex");
       continue;
     }
 
-    // Probe every candidate at once; the first healthy one wins.
+    // Probe candidates at once; the first healthy one wins. Relay connections start
+    // immediately and direct ones after a short delay, so a working relay is
+    // preferred (it is the path known to work from Cloudflare) while a direct
+    // connection still takes over quickly if the relay is down.
     try {
-      const base = await Promise.any(
-        conns.map(async (c) => {
+      const picked = await Promise.any(
+        candidates.map(async (c) => {
           try {
+            if (!c.relay) await new Promise((r) => setTimeout(r, DIRECT_DELAY));
             const r = await fetch(
               `${c.uri}/identity?X-Plex-Token=${encodeURIComponent(upstreamToken)}`,
               { signal: AbortSignal.timeout(PROBE_TIMEOUT) }
             );
             if (!r.ok) throw new Error(`HTTP ${r.status}`);
-            return c.uri.replace(/\/$/, "");
+            return { base: c.uri.replace(/\/$/, ""), kind: c.relay ? "relay" : "direct" };
           } catch (e) {
             failures.push(`${c.relay ? "relay" : "direct"} connection: ${reason(e)}`);
             throw e;
           }
         })
       );
-      return { base, token: upstreamToken };
+      return { base: picked.base, kind: picked.kind, token: upstreamToken };
     } catch (_) {
       /* no connection for this server answered — try the next server */
     }
