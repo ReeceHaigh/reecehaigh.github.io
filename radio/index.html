@@ -4,6 +4,14 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>radio — reecehaigh.com</title>
+<script>
+  /* theme before first paint, to avoid a flash (kept in step with applyTheme() in app.js) */
+  try {
+    var t = localStorage.getItem("plex_theme");
+    document.documentElement.dataset.theme =
+      t === "light" || (t === "auto" && matchMedia("(prefers-color-scheme: light)").matches) ? "light" : "dark";
+  } catch (e) { document.documentElement.dataset.theme = "dark"; }
+</script>
 <link rel="stylesheet" href="style.css">
 <link rel="manifest" href="manifest.json">
 <meta name="theme-color" content="#09090b">
@@ -66,6 +74,7 @@
   <symbol id="i-trash" viewBox="0 0 24 24"><path d="M3 6h18M8 6V4h8v2M19 6l-1 14H6L5 6M10 11v6M14 11v6"/></symbol>
   <symbol id="i-skip-back" viewBox="0 0 24 24"><path d="M3 12a9 9 0 1 0 3-6.700M3 4v5h5"/></symbol>
   <symbol id="i-skip-fwd" viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-3-6.700M21 4v5h-5"/></symbol>
+  <symbol id="i-settings" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.400 15a1.650 1.650 0 0 0 .33 1.820l.06.06a2 2 0 1 1-2.830 2.830l-.06-.06a1.650 1.650 0 0 0-1.820-.33 1.650 1.650 0 0 0-1 1.510V21a2 2 0 1 1-4 0v-.09a1.650 1.650 0 0 0-1-1.510 1.650 1.650 0 0 0-1.820.33l-.06.06a2 2 0 1 1-2.830-2.830l.06-.06a1.650 1.650 0 0 0 .33-1.820 1.650 1.650 0 0 0-1.510-1H3a2 2 0 1 1 0-4h.09a1.650 1.650 0 0 0 1.510-1 1.650 1.650 0 0 0-.33-1.820l-.06-.06a2 2 0 1 1 2.830-2.830l.06.06a1.650 1.650 0 0 0 1.820.33h0a1.650 1.650 0 0 0 1-1.510V3a2 2 0 1 1 4 0v.09a1.650 1.650 0 0 0 1 1.510h0a1.650 1.650 0 0 0 1.820-.33l.06-.06a2 2 0 1 1 2.830 2.830l-.06.06a1.650 1.650 0 0 0-.33 1.820v0a1.650 1.650 0 0 0 1.510 1H21a2 2 0 1 1 0 4h-.09a1.650 1.650 0 0 0-1.510 1z"/></symbol>
   <symbol id="i-logout" viewBox="0 0 24 24"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4M16 17l5-5-5-5M21 12H9"/></symbol>
 </svg>
 
@@ -99,6 +108,7 @@
       <button class="nav-btn" data-view="playlists"><svg class="ico"><use href="#i-queue"/></svg><span>Playlists</span></button>
       <button class="nav-btn" data-view="favorites"><svg class="ico"><use href="#i-star"/></svg><span>Favorites</span></button>
       <button class="nav-btn" data-view="library"><svg class="ico"><use href="#i-library"/></svg><span>Library</span></button>
+      <button class="nav-btn" data-view="settings"><svg class="ico"><use href="#i-settings"/></svg><span>Settings</span></button>
     </nav>
     <div class="search-box">
       <svg class="ico" aria-hidden="true"><use href="#i-search"/></svg>
@@ -122,6 +132,7 @@
     <div id="view-all-tracks" class="view hidden"></div>
     <div id="view-folder" class="view hidden"></div>
     <div id="view-search" class="view hidden"></div>
+    <div id="view-settings" class="view hidden"></div>
   </main>
 
   <footer id="now-playing">
@@ -206,6 +217,27 @@
 <audio id="audio"></audio>
 <audio id="audio-b"></audio>
 <div id="toast" class="toast hidden"></div>
+
+<div id="shortcuts-backdrop" class="modal-backdrop hidden"></div>
+<div id="shortcuts" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="shortcuts-title">
+  <div id="shortcuts-title" class="modal-header">Keyboard shortcuts</div>
+  <dl class="shortcut-list">
+    <div><dt><kbd>Space</kbd></dt><dd>Play / pause</dd></div>
+    <div><dt><kbd>←</kbd> <kbd>→</kbd></dt><dd>Seek 5 seconds</dd></div>
+    <div><dt><kbd>Shift</kbd> + <kbd>←</kbd> <kbd>→</kbd></dt><dd>Previous / next track</dd></div>
+    <div><dt><kbd>↑</kbd> <kbd>↓</kbd></dt><dd>Volume</dd></div>
+    <div><dt><kbd>M</kbd></dt><dd>Mute</dd></div>
+    <div><dt><kbd>S</kbd></dt><dd>Shuffle</dd></div>
+    <div><dt><kbd>R</kbd></dt><dd>Repeat</dd></div>
+    <div><dt><kbd>F</kbd></dt><dd>Favorite the playing track</dd></div>
+    <div><dt><kbd>Q</kbd></dt><dd>Open / close the queue</dd></div>
+    <div><dt><kbd>/</kbd></dt><dd>Search</dd></div>
+    <div><dt><kbd>Esc</kbd></dt><dd>Close the player or a menu</dd></div>
+    <div><dt><kbd>?</kbd></dt><dd>This list</dd></div>
+  </dl>
+  <p class="shortcut-note">Your keyboard's media keys (play, pause, next, previous) also work, even with this tab in the background.</p>
+  <button id="shortcuts-close" class="btn-secondary btn-small modal-close">Close</button>
+</div>
 
 <div id="dialog-backdrop" class="modal-backdrop hidden"></div>
 <div id="dialog" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="dialog-title">

@@ -44,6 +44,16 @@ const store = {
   set server(v) { v ? localStorage.setItem("plex_server", JSON.stringify(v)) : localStorage.removeItem("plex_server"); },
   get musicSectionKey() { return localStorage.getItem("plex_music_section"); },
   set musicSectionKey(v) { v ? localStorage.setItem("plex_music_section", v) : localStorage.removeItem("plex_music_section"); },
+  get theme() { const v = localStorage.getItem("plex_theme"); return v === "light" || v === "auto" ? v : "dark"; },
+  set theme(v) { localStorage.setItem("plex_theme", v); },
+  get accentMode() { return localStorage.getItem("plex_accent") === "amber" ? "amber" : "art"; },
+  set accentMode(v) { localStorage.setItem("plex_accent", v); },
+  get crossfadeSeconds() { const v = parseInt(localStorage.getItem("plex_crossfade_s"), 10); return v >= 2 && v <= 12 ? v : 8; },
+  set crossfadeSeconds(v) { localStorage.setItem("plex_crossfade_s", String(v)); },
+  get skipBack() { const v = parseInt(localStorage.getItem("plex_skip_back"), 10); return [10, 15, 30].includes(v) ? v : 15; },
+  set skipBack(v) { localStorage.setItem("plex_skip_back", String(v)); },
+  get skipFwd() { const v = parseInt(localStorage.getItem("plex_skip_fwd"), 10); return [15, 30, 45, 60].includes(v) ? v : 30; },
+  set skipFwd(v) { localStorage.setItem("plex_skip_fwd", String(v)); },
   get bookRate() { const v = parseFloat(localStorage.getItem("plex_book_rate")); return v >= 0.5 && v <= 3 ? v : 1; },
   set bookRate(v) { localStorage.setItem("plex_book_rate", String(v)); },
   get shuffle() { return localStorage.getItem("plex_shuffle") === "1"; },
@@ -591,6 +601,21 @@ const LIBRARY_CATEGORIES = [
 
 const el = (id) => document.getElementById(id);
 
+// ---------- Theme ----------
+// The same two lines run in <head> before first paint to avoid a flash.
+const lightQuery = window.matchMedia("(prefers-color-scheme: light)");
+function resolvedTheme() {
+  return store.theme === "light" || (store.theme === "auto" && lightQuery.matches) ? "light" : "dark";
+}
+function applyTheme() {
+  const theme = resolvedTheme();
+  document.documentElement.dataset.theme = theme;
+  const meta = document.querySelector('meta[name="theme-color"]');
+  if (meta) meta.content = theme === "light" ? "#f6f6f7" : "#09090b";
+  if (typeof lastArtUrl !== "undefined" && lastArtUrl) applyArtColors(lastArtUrl); // accent lightness depends on theme
+}
+lightQuery.addEventListener("change", () => { if (store.theme === "auto") applyTheme(); });
+
 // Inline SVG icons from the sprite at the top of index.html (stroke follows
 // currentColor, so colour/active state is plain CSS).
 const icon = (name) => `<svg class="ico" aria-hidden="true"><use href="#i-${name}"/></svg>`;
@@ -644,10 +669,13 @@ function fmtDuration(ms) {
 
 // ---------- Rendering ----------
 
+const favBadge = (item) => isFavorited(item) ? `<span class="fav-badge" title="Favorite">${icon("star-fill")}</span>` : "";
+
 function renderArtistCard(artist) {
   const div = document.createElement("div");
   div.className = "card artist";
   div.innerHTML = `
+    ${favBadge(artist)}
     <img loading="lazy" src="${api.thumbUrl(artist.thumb)}" alt="">
     <div class="card-title">${esc(artist.title)}</div>
   `;
@@ -672,12 +700,34 @@ function renderAlbumCard(album) {
   const div = document.createElement("div");
   div.className = "card";
   div.innerHTML = `
+    ${favBadge(album)}
     <img loading="lazy" src="${api.thumbUrl(album.thumb)}" alt="">
     <div class="card-title">${esc(album.title)}</div>
     <div class="card-sub">${esc(album.parentTitle)}</div>
   `;
   div.onclick = () => showAlbum(album);
   return div;
+}
+
+// Albums and artists carry a Plex rating just like tracks (10 = favorite). A
+// list entry may not have it (e.g. an album opened from a track), so look it up.
+async function loadRating(item) {
+  if (item.userRating !== undefined || item._ratingLoaded) return;
+  item._ratingLoaded = true;
+  const c = await api.get(`/library/metadata/${item.ratingKey}`);
+  const m = (c.Metadata || [])[0];
+  if (m && m.userRating !== undefined) item.userRating = m.userRating;
+}
+
+function favoriteHeroButton(item) {
+  const b = document.createElement("button");
+  b.className = "btn-secondary btn-icon fav-hero";
+  b.title = "Favorite";
+  b.setAttribute("aria-label", "Favorite");
+  paintFavoriteButton(b, item);
+  b.onclick = () => toggleFavorite(item, b);
+  loadRating(item).then(() => paintFavoriteButton(b, item)).catch(() => {});
+  return b;
 }
 
 // Play / Shuffle buttons for albums, artists and playlists. `getTracks` may be
@@ -895,7 +945,9 @@ async function showArtist(artist) {
     <div class="grid" id="artist-albums-grid"></div>
   `;
   el("artist-back").onclick = showArtists;
-  el("artist-actions").appendChild(heroActions(() => api.getAllLeaves(artist.ratingKey), { menu: () => [] }));
+  const artistActions = heroActions(() => api.getAllLeaves(artist.ratingKey), { menu: () => [] });
+  artistActions.appendChild(favoriteHeroButton(artist));
+  el("artist-actions").appendChild(artistActions);
   const grid = el("artist-albums-grid");
   const albums = await api.getChildren(artist.ratingKey);
   el("artist-stats").textContent = `${albums.length} album${albums.length === 1 ? "" : "s"}`;
@@ -921,11 +973,13 @@ async function showAlbum(album) {
     <div id="track-list"></div>
   `;
   el("album-back").onclick = () => showAlbums();
-  el("album-actions").appendChild(heroActions(() => api.getChildren(album.ratingKey), {
+  const albumActions = heroActions(() => api.getChildren(album.ratingKey), {
     menu: (tracks) => tracks[0] && tracks[0].grandparentRatingKey
       ? [{ divider: true }, { label: "Go to artist", icon: "artist", onClick: () => goToArtist(tracks[0]) }]
       : [],
-  }));
+  });
+  albumActions.appendChild(favoriteHeroButton(album));
+  el("album-actions").appendChild(albumActions);
 
   const tracks = await api.getChildren(album.ratingKey);
   el("album-stats").textContent = `${tracks.length} track${tracks.length === 1 ? "" : "s"} · ${fmtLong(tracks.reduce((n, t) => n + (t.duration || 0), 0))}`;
@@ -1399,6 +1453,8 @@ function dominantColor(img) {
   return [best.h / best.w, best.s / best.w, best.l / best.w];
 }
 
+let lastArtUrl = null;
+
 function setArtAccent(hsl) {
   const targets = [el("now-playing"), el("now-playing-full")];
   const props = ["--accent", "--accent-hot", "--accent-soft"];
@@ -1409,15 +1465,19 @@ function setArtAccent(hsl) {
   }
   const h = Math.round(hsl[0]);
   const sat = Math.round(Math.min(0.92, Math.max(0.5, hsl[1])) * 100);
-  const lum = Math.round(Math.min(0.7, Math.max(0.58, hsl[2])) * 100);
-  const vals = [`hsl(${h} ${sat}% ${lum}%)`, `hsl(${h} ${sat}% ${Math.min(80, lum + 8)}%)`, `hsl(${h} ${sat}% ${lum}% / 0.16)`];
+  // bright accents read well on dark backgrounds; light ones need a darker accent
+  const light = document.documentElement.dataset.theme === "light";
+  const [lo, hi] = light ? [0.34, 0.44] : [0.58, 0.7];
+  const lum = Math.round(Math.min(hi, Math.max(lo, hsl[2])) * 100);
+  const vals = [`hsl(${h} ${sat}% ${lum}%)`, `hsl(${h} ${sat}% ${light ? lum - 6 : Math.min(80, lum + 8)}%)`, `hsl(${h} ${sat}% ${lum}% / ${light ? 0.12 : 0.16})`];
   targets.forEach(t => props.forEach((p, i) => t.style.setProperty(p, vals[i])));
   el("content").style.setProperty("--glow", `hsl(${h} ${sat}% 50% / 0.10)`);
 }
 
 function applyArtColors(url) {
   const token = ++artColorToken;
-  if (!url) return setArtAccent(null);
+  lastArtUrl = url;
+  if (!url || store.accentMode === "amber") return setArtAccent(null);
   if (artColorCache.has(url)) return setArtAccent(artColorCache.get(url));
   const img = new Image();
   img.onload = () => {
@@ -1952,29 +2012,53 @@ function paintFsFavoriteToggle(track) {
 async function showFavorites() {
   switchView("favorites");
   const container = el("view-favorites");
-  container.innerHTML = `<div class="section-heading">Favorites</div><div id="favorites-list"></div>`;
+  container.innerHTML = `<div class="section-heading">Favorites</div><div id="favorites-list"><p style="color:var(--text-dim)">Loading…</p></div>`;
   const list = el("favorites-list");
-  const tracks = (await api.getAllTracks(musicSectionKey)).filter(isFavorited);
-  if (!tracks.length) {
-    list.innerHTML = `<p style="color:var(--text-dim)">No favorites yet — tap the star on any track.</p>`;
+  const [artists, albums, tracks] = await Promise.all([
+    api.getArtists(musicSectionKey).then(a => a.filter(isFavorited)).catch(() => []),
+    api.getAllAlbums(musicSectionKey).then(a => a.filter(isFavorited)).catch(() => []),
+    api.getAllTracks(musicSectionKey).then(t => t.filter(isFavorited)),
+  ]);
+  list.innerHTML = "";
+  if (!artists.length && !albums.length && !tracks.length) {
+    list.innerHTML = `<p style="color:var(--text-dim)">No favorites yet — tap the star on any track, album or artist.</p>`;
     return;
   }
-  tracks.forEach((track, i) => {
-    const row = document.createElement("div");
-    row.className = "track-row";
-    row.dataset.ratingKey = track.ratingKey;
-    row.innerHTML = `
+  const shelf = (title, items, render) => {
+    if (!items.length) return;
+    const h = document.createElement("div");
+    h.className = "section-heading sub";
+    h.textContent = title;
+    const sh = document.createElement("div");
+    sh.className = "shelf";
+    items.forEach(it => sh.appendChild(render(it)));
+    list.append(h, sh);
+  };
+  shelf("Artists", artists, renderArtistCard);
+  shelf("Albums", albums, renderAlbumCard);
+  if (tracks.length) {
+    if (artists.length || albums.length) {
+      const h = document.createElement("div");
+      h.className = "section-heading sub";
+      h.textContent = "Tracks";
+      list.appendChild(h);
+    }
+    tracks.forEach((track, i) => {
+      const row = document.createElement("div");
+      row.className = "track-row";
+      row.dataset.ratingKey = track.ratingKey;
+      row.innerHTML = `
       <div class="idx">♪</div>
       <div class="title">${esc(track.title)} <span style="color:var(--text-dim)">— ${esc(track.grandparentTitle)}</span></div>
       <div class="dur">${fmtDuration(track.duration)}</div>
 ${TRACK_ACTIONS}
     `;
-    row.onclick = () => playQueue(tracks, i);
-    wireAddToQueueButton(row, track);
-    wireAddToPlaylistButton(row, track);
-    wireFavoriteButton(row, track);
-    list.appendChild(row);
-  });
+      row.onclick = () => playQueue(tracks, i);
+      wireAddToQueueButton(row, track);
+      wireFavoriteButton(row, track);
+      list.appendChild(row);
+    });
+  }
 }
 
 // ---------- "Add to playlist" picker ----------
@@ -2208,7 +2292,7 @@ function onAudioLoadstart(e) {
 // (no re-fetch gap). With crossfade on, the last few seconds fade `audio`'s
 // volume down while ramping `standby`'s up, then the two elements swap roles.
 
-const CROSSFADE_SECONDS = 8;
+let crossfadeSeconds = store.crossfadeSeconds;
 const PRELOAD_LEAD_SECONDS = 20;
 let preloadTriggered = false;
 let crossfadeTriggered = false;
@@ -2348,7 +2432,7 @@ function completeSwap(oldEl) {
 function beginCrossfade(remaining) {
   if (!preloadedNextTrack || !standby.src) return; // not ready — natural "ended" will fall back to a hard cut
   const oldEl = audio;
-  const fadeSeconds = Math.min(CROSSFADE_SECONDS, Math.max(remaining, 0.5));
+  const fadeSeconds = Math.min(crossfadeSeconds, Math.max(remaining, 0.5));
   const startVol = oldEl.volume;
   standby.currentTime = 0;
   standby.volume = 0;
@@ -2379,7 +2463,7 @@ function onActiveTimeUpdate() {
     preloadTriggered = true;
     prepareStandby();
   }
-  if (crossfadeOn && !crossfadeTriggered && remaining <= CROSSFADE_SECONDS && !isBookTrack(track)) {
+  if (crossfadeOn && !crossfadeTriggered && remaining <= crossfadeSeconds && !isBookTrack(track)) {
     crossfadeTriggered = true;
     beginCrossfade(remaining);
   }
@@ -2652,8 +2736,15 @@ el("fs-seek").oninput = (e) => {
 el("fs-collapse").onclick = closeNowPlayingFull;
 el("fs-lyrics-toggle").onclick = () => showFsView(fsViewMode === "lyrics" ? "now-playing" : "lyrics");
 el("fs-sleep-toggle").onclick = openSleepMenu;
-el("fs-back15").onclick = () => skipBy(-15);
-el("fs-fwd30").onclick = () => skipBy(30);
+el("fs-back15").onclick = () => skipBy(-store.skipBack);
+el("fs-fwd30").onclick = () => skipBy(store.skipFwd);
+function updateSkipLabels() {
+  el("fs-back15").querySelector("span").textContent = store.skipBack;
+  el("fs-back15").setAttribute("aria-label", `Back ${store.skipBack} seconds`);
+  el("fs-fwd30").querySelector("span").textContent = store.skipFwd;
+  el("fs-fwd30").setAttribute("aria-label", `Forward ${store.skipFwd} seconds`);
+}
+updateSkipLabels();
 el("fs-speed").onclick = openSpeedMenu;
 el("fs-more-toggle").onclick = () => {
   const track = queue[order[orderPos]];
@@ -2682,13 +2773,139 @@ function updateMediaSessionMetadata(track, artUrl) {
 if ("mediaSession" in navigator) {
   navigator.mediaSession.setActionHandler("play", () => audio.play());
   navigator.mediaSession.setActionHandler("pause", () => audio.pause());
-  navigator.mediaSession.setActionHandler("seekbackward", (d) => skipBy(-(d.seekOffset || 15)));
-  navigator.mediaSession.setActionHandler("seekforward", (d) => skipBy(d.seekOffset || 30));
+  navigator.mediaSession.setActionHandler("seekbackward", (d) => skipBy(-(d.seekOffset || store.skipBack)));
+  navigator.mediaSession.setActionHandler("seekforward", (d) => skipBy(d.seekOffset || store.skipFwd));
+  navigator.mediaSession.setActionHandler("stop", () => { audio.pause(); audio.currentTime = 0; });
   navigator.mediaSession.setActionHandler("previoustrack", prevTrack);
   navigator.mediaSession.setActionHandler("nexttrack", () => advance(false));
   navigator.mediaSession.setActionHandler("seekto", (details) => {
     if (details.seekTime != null) audio.currentTime = details.seekTime;
   });
+}
+
+// ---------- Settings ----------
+
+function settingRow(label, hint, control) {
+  const row = document.createElement("div");
+  row.className = "setting-row";
+  const text = document.createElement("div");
+  text.className = "setting-text";
+  text.innerHTML = `<div class="setting-label">${esc(label)}</div>${hint ? `<div class="setting-hint">${esc(hint)}</div>` : ""}`;
+  row.append(text, control);
+  return row;
+}
+
+function segmented(options, value, onChange) {
+  const wrap = document.createElement("div");
+  wrap.className = "segmented";
+  wrap.setAttribute("role", "radiogroup");
+  options.forEach((o) => {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.textContent = o.label;
+    b.setAttribute("role", "radio");
+    b.setAttribute("aria-checked", String(o.value === value));
+    b.classList.toggle("on", o.value === value);
+    b.onclick = () => {
+      wrap.querySelectorAll("button").forEach((x) => { x.classList.toggle("on", x === b); x.setAttribute("aria-checked", String(x === b)); });
+      onChange(o.value);
+    };
+    wrap.appendChild(b);
+  });
+  return wrap;
+}
+
+function switchControl(checked, onChange, disabled) {
+  const label = document.createElement("label");
+  label.className = "switch";
+  label.innerHTML = `<input type="checkbox" ${checked ? "checked" : ""} ${disabled ? "disabled" : ""}><span class="slider"></span>`;
+  label.querySelector("input").onchange = (e) => onChange(e.target.checked);
+  return label;
+}
+
+function selectControl(options, value, onChange) {
+  const sel = document.createElement("select");
+  sel.className = "setting-select";
+  options.forEach((o) => {
+    const op = document.createElement("option");
+    op.value = String(o.value);
+    op.textContent = o.label;
+    sel.appendChild(op);
+  });
+  sel.value = String(value);
+  sel.onchange = () => onChange(sel.value);
+  return sel;
+}
+
+function settingGroup(title, rows) {
+  const g = document.createElement("section");
+  g.className = "setting-group";
+  const h = document.createElement("h3");
+  h.textContent = title;
+  g.appendChild(h);
+  rows.forEach((r) => g.appendChild(r));
+  return g;
+}
+
+async function showSettings() {
+  switchView("settings");
+  const container = el("view-settings");
+  container.innerHTML = `<div class="section-heading">Settings</div><div id="settings-body"></div>`;
+  const body = el("settings-body");
+
+  // Playback
+  const fadeLen = selectControl([2, 4, 6, 8, 10, 12].map(n => ({ value: n, label: `${n} seconds` })), store.crossfadeSeconds, (v) => {
+    store.crossfadeSeconds = parseInt(v, 10);
+    crossfadeSeconds = store.crossfadeSeconds;
+  });
+  fadeLen.disabled = !crossfadeOn;
+  const fadeSwitch = switchControl(crossfadeOn, (on) => {
+    if (on !== crossfadeOn) toggleCrossfade();
+    fadeLen.disabled = !crossfadeOn;
+  }, !VOLUME_CONTROLLABLE);
+  body.appendChild(settingGroup("Playback", [
+    settingRow("Crossfade", VOLUME_CONTROLLABLE ? "Blend the end of a track into the next one." : "Not supported on this device (iPhone and iPad can't fade volume).", fadeSwitch),
+    settingRow("Crossfade length", "", fadeLen),
+    settingRow("Skip back", "Used by audiobooks and lock-screen controls.", selectControl([10, 15, 30].map(n => ({ value: n, label: `${n} seconds` })), store.skipBack, (v) => { store.skipBack = parseInt(v, 10); updateSkipLabels(); })),
+    settingRow("Skip forward", "", selectControl([15, 30, 45, 60].map(n => ({ value: n, label: `${n} seconds` })), store.skipFwd, (v) => { store.skipFwd = parseInt(v, 10); updateSkipLabels(); })),
+    settingRow("Audiobook speed", "Applies to audiobook libraries only.", selectControl(BOOK_RATES.map(r => ({ value: r, label: `${r}×` })), store.bookRate, (v) => { store.bookRate = parseFloat(v); if (playingTrack) applyRateFor(playingTrack); })),
+  ]));
+
+  // Appearance
+  body.appendChild(settingGroup("Appearance", [
+    settingRow("Theme", "", segmented([{ value: "dark", label: "Dark" }, { value: "light", label: "Light" }, { value: "auto", label: "Auto" }], store.theme, (v) => { store.theme = v; applyTheme(); })),
+    settingRow("Accent colour", "Take the highlight colour from the album artwork, or keep amber.", segmented([{ value: "art", label: "Artwork" }, { value: "amber", label: "Amber" }], store.accentMode, (v) => { store.accentMode = v; applyArtColors(lastArtUrl); })),
+  ]));
+
+  // Account
+  const who = document.createElement("span");
+  who.className = "setting-value";
+  who.textContent = "…";
+  fetch("https://plex.tv/api/v2/user", { headers: { Accept: "application/json", "X-Plex-Token": store.token, "X-Plex-Client-Identifier": store.clientId, "X-Plex-Product": PRODUCT } })
+    .then(r => r.json()).then(u => { who.textContent = u.username || u.title || u.email || "unknown"; })
+    .catch(() => { who.textContent = "unavailable"; });
+  const server = document.createElement("span");
+  server.className = "setting-value";
+  server.textContent = el("server-info").textContent || "—";
+  const signOut = document.createElement("button");
+  signOut.className = "btn-secondary btn-small";
+  signOut.textContent = "Sign out";
+  signOut.onclick = () => el("logout-btn").click();
+  const shortcuts = document.createElement("button");
+  shortcuts.className = "btn-secondary btn-small";
+  shortcuts.textContent = "Show";
+  shortcuts.onclick = openShortcuts;
+  body.appendChild(settingGroup("Account", [
+    settingRow("Signed in as", "", who),
+    settingRow("Server", `${sectionTitles.size} music librar${sectionTitles.size === 1 ? "y" : "ies"} available`, server),
+    settingRow("Keyboard shortcuts", "Also available any time with the ? key.", shortcuts),
+    settingRow("Sign out of this device", "Clears the saved Plex sign-in from this browser.", signOut),
+  ]));
+
+  const note = document.createElement("p");
+  note.className = "setting-note";
+  note.textContent = "These settings are saved in this browser only. Your music library is never stored on this device.";
+  body.appendChild(note);
 }
 
 // ---------- Navigation wiring ----------
@@ -2702,6 +2919,7 @@ document.querySelectorAll(".nav-btn").forEach(btn => {
     if (view === "playlists") showPlaylists();
     if (view === "favorites") showFavorites();
     if (view === "library") showLibrary();
+    if (view === "settings") showSettings();
     closeSidebar();
   };
 });
@@ -2761,16 +2979,48 @@ el("search-input").addEventListener("keydown", (e) => {
 });
 
 // ---------- Keyboard shortcuts (desktop) ----------
-// Space play/pause, arrows seek ±5s (shift+arrow skips track), up/down for
-// volume — ignored while typing into the search box or any other field.
+// Press ? for the list. Ignored while typing in a field. Hardware media keys are
+// handled by the browser through the Media Session handlers above (they work with
+// the tab in the background); the "Media…" cases below cover browsers that deliver
+// them as ordinary key events instead.
+
+let preMuteVolume = null;
+function toggleMute() {
+  if (userVolume > 0) { preMuteVolume = userVolume; setVolume(0); showToast("Muted"); }
+  else { setVolume(preMuteVolume || 1); showToast("Unmuted"); }
+}
+
+function openShortcuts() {
+  el("shortcuts-backdrop").classList.remove("hidden");
+  el("shortcuts").classList.remove("hidden");
+  el("shortcuts-close").focus();
+}
+function closeShortcuts() {
+  el("shortcuts-backdrop").classList.add("hidden");
+  el("shortcuts").classList.add("hidden");
+}
+el("shortcuts-close").onclick = closeShortcuts;
+el("shortcuts-backdrop").onclick = closeShortcuts;
+
 document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape" && !el("shortcuts").classList.contains("hidden")) { closeShortcuts(); return; }
   const target = document.activeElement;
-  if (target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.isContentEditable)) return;
+  if (target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.tagName === "SELECT" || target.isContentEditable)) return;
   if (e.metaKey || e.ctrlKey || e.altKey) return;
   switch (e.key) {
     case " ":
+    case "MediaPlayPause":
       e.preventDefault();
       togglePlay();
+      break;
+    case "MediaTrackNext":
+      advance(false);
+      break;
+    case "MediaTrackPrevious":
+      prevTrack();
+      break;
+    case "MediaStop":
+      audio.pause();
       break;
     case "ArrowRight":
       e.preventDefault();
@@ -2790,6 +3040,14 @@ document.addEventListener("keydown", (e) => {
       e.preventDefault();
       setVolume(userVolume - 0.05);
       break;
+    case "m": case "M": toggleMute(); break;
+    case "s": case "S": setShuffle(!shuffleOn); break;
+    case "r": case "R": cycleRepeat(); break;
+    case "f": case "F": if (playingTrack) toggleFavorite(playingTrack, null); break;
+    case "q": case "Q": openNowPlayingFull(); showFsView(fsViewMode === "queue" ? "now-playing" : "queue"); break;
+    case "/": e.preventDefault(); el("search-input").focus(); break;
+    case "?": e.preventDefault(); openShortcuts(); break;
+    case "Escape": closeNowPlayingFull(); break;
   }
 });
 
@@ -2937,4 +3195,5 @@ el("login-btn").onclick = async () => {
   }
 };
 
+applyTheme();
 boot();
