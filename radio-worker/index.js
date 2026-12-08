@@ -226,7 +226,9 @@ async function discover(env, callerToken, clientId) {
   // Optional lock to a single server so this Worker can't proxy to anyone else's.
   if (env.PLEX_MACHINE_ID) {
     servers = all.filter((s) => s.clientIdentifier === env.PLEX_MACHINE_ID);
-    if (!servers.length && !env.PLEX_ORIGIN) {
+    // Enforced in tunnel mode too: with an ID set, only accounts that can see
+    // *this* server get through (otherwise any Plex account could reach the tunnel).
+    if (!servers.length) {
       return { failed: [`PLEX_MACHINE_ID is set but matches none of this account's ${all.length} server(s) — check the value, or remove the variable`] };
     }
   }
