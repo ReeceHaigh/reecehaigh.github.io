@@ -26,9 +26,14 @@
 //  - optional lock to one server via env.PLEX_MACHINE_ID
 //  - CORS limited to https://reecehaigh.com
 //
-// Optional environment variable (Settings -> Variables and Secrets):
+// Optional environment variables (Settings -> Variables and Secrets):
 //   PLEX_MACHINE_ID  your server's machineIdentifier; when set, no other server
 //                    can be reached through this Worker.
+//   PLEX_ORIGIN      Cloudflare Tunnel address of the Plex server, e.g.
+//                    https://plex.reecehaigh.com — when set it is tried first;
+//                    relay/direct discovery remains as the fallback.
+//   CF_ACCESS_CLIENT_ID / CF_ACCESS_CLIENT_SECRET   (secrets) a Cloudflare Access
+//                    service token, sent to the tunnel so only this Worker can use it.
 
 const ALLOWED_ORIGIN = "https://reecehaigh.com";
 const BASE_TTL = 3600;              // seconds a resolved server is trusted
@@ -40,7 +45,7 @@ const BAD_TTL = 10 * 60 * 1000;     // ms a route that just failed is avoided
 // Gateway-style failures that mean "this route is broken" (502/504, and Cloudflare's
 // own 52x errors such as 525 = TLS handshake to the server failed). A 401 is retried
 // too (rotated per-server token) but doesn't mark the route as bad.
-const ROUTE_FAIL = new Set([502, 504, 520, 521, 522, 523, 524, 525, 526, 527]);
+const ROUTE_FAIL = new Set([502, 504, 520, 521, 522, 523, 524, 525, 526, 527, 530]);
 
 // Per-isolate memory: resolved servers by token hash, and in-flight discoveries.
 const memo = new Map();      // hash -> { base, token, at }
@@ -97,6 +102,7 @@ async function proxy(request, env, url, plexPath, callerToken, clientId, ctx, re
     if (v) fwd.set(h, v);
   }
   fwd.set("X-Plex-Token", upstreamToken);
+  if (kind === "tunnel") for (const [k, v] of Object.entries(accessHeaders(env))) fwd.set(k, v);
 
   // The body can only be sent once, so a retry is only safe for bodyless requests.
   const hasBody = !["GET", "HEAD"].includes(request.method);
@@ -215,14 +221,40 @@ async function discover(env, callerToken, clientId) {
   const all = (Array.isArray(resources) ? resources : []).filter((r) =>
     (r.provides || "").includes("server")
   );
-  if (!all.length) return { failed: ["this Plex account has no servers (or none shared with it)"] };
+  if (!all.length && !env.PLEX_ORIGIN) return { failed: ["this Plex account has no servers (or none shared with it)"] };
   let servers = all;
   // Optional lock to a single server so this Worker can't proxy to anyone else's.
   if (env.PLEX_MACHINE_ID) {
     servers = all.filter((s) => s.clientIdentifier === env.PLEX_MACHINE_ID);
-    if (!servers.length) {
+    if (!servers.length && !env.PLEX_ORIGIN) {
       return { failed: [`PLEX_MACHINE_ID is set but matches none of this account's ${all.length} server(s) — check the value, or remove the variable`] };
     }
+  }
+
+  // Tunnel mode (optional): PLEX_ORIGIN is a Cloudflare Tunnel hostname that
+  // reaches the Plex server directly, so no relay or open port is involved. The
+  // per-server token still comes from plex.tv (needed for shared servers); if
+  // plex.tv has no entry, the caller's own token is used, which works for the owner.
+  // If the tunnel can't be used, discovery carries on with relay/direct below.
+  if (env.PLEX_ORIGIN) {
+    const origin = env.PLEX_ORIGIN.replace(/\/$/, "");
+    const tunnelToken = (servers[0] && servers[0].accessToken) || callerToken;
+    const avoided = Date.now() - (bad.get(origin) || 0) < BAD_TTL;
+    if (!avoided) {
+      try {
+        const r = await fetch(`${origin}/identity?X-Plex-Token=${encodeURIComponent(tunnelToken)}`, {
+          headers: accessHeaders(env),
+          signal: AbortSignal.timeout(PROBE_TIMEOUT),
+        });
+        if (r.ok) return { base: origin, kind: "tunnel", token: tunnelToken };
+        failures.push(`tunnel: HTTP ${r.status}${r.status === 403 || r.status === 401 ? " — Cloudflare Access refused the Worker (check CF_ACCESS_CLIENT_ID / CF_ACCESS_CLIENT_SECRET)" : r.status === 530 || r.status === 502 ? " — the tunnel is not running" : ""}`);
+      } catch (e) {
+        failures.push(`tunnel: ${reason(e)}`);
+      }
+    } else {
+      failures.push("tunnel: skipped, it failed a moment ago");
+    }
+    if (!servers.length) return { failed: failures };
   }
 
   // Plex on `network_mode: host` advertises every Docker bridge gateway
@@ -239,6 +271,9 @@ async function discover(env, callerToken, clientId) {
     for (const c of s.connections || []) {
       // LAN addresses are never reachable from Cloudflare.
       if (!c.uri || c.local || seen.has(c.uri) || isDockerBridge(c.uri)) continue;
+      // A "custom connection" that points at this very website is not Plex, and
+      // requests to it would loop back here (or fail with a 525 on port 32400).
+      try { if (new URL(c.uri).hostname === new URL(ALLOWED_ORIGIN).hostname) continue; } catch (_) { /* unparsable — keep */ }
       seen.add(c.uri);
       conns.push(c);
     }
@@ -279,6 +314,13 @@ async function discover(env, callerToken, clientId) {
     }
   }
   return { failed: failures.length ? failures : ["no connection to the server worked"] };
+}
+
+// Cloudflare Access service-token headers, sent only to the tunnel hostname.
+function accessHeaders(env) {
+  return env.CF_ACCESS_CLIENT_ID && env.CF_ACCESS_CLIENT_SECRET
+    ? { "CF-Access-Client-Id": env.CF_ACCESS_CLIENT_ID, "CF-Access-Client-Secret": env.CF_ACCESS_CLIENT_SECRET }
+    : {};
 }
 
 function reason(e) {
