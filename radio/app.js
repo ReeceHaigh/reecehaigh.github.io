@@ -787,6 +787,41 @@ function fmtLong(ms) {
   return h ? `${h} hr${m ? ` ${m} min` : ""}` : `${m} min`;
 }
 
+// ---------- Back navigation ----------
+// Each page registers a function that can draw it again. Opening a page from
+// another pushes the one we left (and its scroll position), so Back returns to
+// where you actually came from — e.g. artist -> album -> Back lands on the artist.
+
+const navHistory = [];
+let currentPage = null;
+let goingBack = false;
+
+function enterPage(render, kind) {
+  render.kind = kind;
+  // live search redraws replace each other instead of piling up
+  const samePage = kind && currentPage && currentPage.kind === kind;
+  if (!goingBack && currentPage && !samePage) {
+    navHistory.push({ render: currentPage, scroll: el("content").scrollTop });
+    if (navHistory.length > 40) navHistory.shift();
+  }
+  currentPage = render;
+}
+
+async function goBack(fallback) {
+  const entry = navHistory.pop();
+  if (!entry) return fallback();
+  goingBack = true;
+  let drawing;
+  try { drawing = entry.render(); } finally { goingBack = false; }
+  await drawing;
+  el("content").scrollTop = entry.scroll;
+}
+
+function resetHistory() {
+  navHistory.length = 0;
+  currentPage = null;
+}
+
 function switchView(view) {
   document.querySelectorAll(".view").forEach(v => v.classList.add("hidden"));
   document.querySelectorAll(".nav-btn").forEach(b => b.classList.remove("active"));
@@ -796,6 +831,7 @@ function switchView(view) {
 }
 
 async function showHome() {
+  enterPage(() => showHome());
   switchView("home");
   const container = el("view-home");
   const bookLib = musicSectionKey !== "all" && isBookTitle(sectionTitles.get(String(musicSectionKey)));
@@ -921,6 +957,7 @@ function renderBrowse(kind, items, container) {
 }
 
 async function showArtists() {
+  enterPage(() => showArtists());
   switchView("artists");
   const container = el("view-artists");
   container.innerHTML = `<div class="section-heading">Artists</div><p style="color:var(--text-dim)">Loading…</p>`;
@@ -928,6 +965,7 @@ async function showArtists() {
 }
 
 async function showAlbums() {
+  enterPage(() => showAlbums());
   switchView("albums");
   const container = el("view-albums");
   container.innerHTML = `<div class="section-heading">Albums</div><p style="color:var(--text-dim)">Loading…</p>`;
@@ -935,6 +973,7 @@ async function showAlbums() {
 }
 
 async function showArtist(artist) {
+  enterPage(() => showArtist(artist));
   switchView("albums");
   const container = el("view-albums");
   container.innerHTML = `
@@ -944,7 +983,7 @@ async function showArtist(artist) {
     <div id="artist-actions"></div>
     <div class="grid" id="artist-albums-grid"></div>
   `;
-  el("artist-back").onclick = showArtists;
+  el("artist-back").onclick = () => goBack(showArtists);
   const artistActions = heroActions(() => api.getAllLeaves(artist.ratingKey), { menu: () => [] });
   artistActions.appendChild(favoriteHeroButton(artist));
   el("artist-actions").appendChild(artistActions);
@@ -957,6 +996,7 @@ async function showArtist(artist) {
 }
 
 async function showAlbum(album) {
+  enterPage(() => showAlbum(album));
   switchView("album-detail");
   const container = el("view-album-detail");
   container.innerHTML = `
@@ -972,7 +1012,7 @@ async function showAlbum(album) {
     </div>
     <div id="track-list"></div>
   `;
-  el("album-back").onclick = () => showAlbums();
+  el("album-back").onclick = () => goBack(showAlbums);
   const albumActions = heroActions(() => api.getChildren(album.ratingKey), {
     menu: (tracks) => tracks[0] && tracks[0].grandparentRatingKey
       ? [{ divider: true }, { label: "Go to artist", icon: "artist", onClick: () => goToArtist(tracks[0]) }]
@@ -1026,6 +1066,7 @@ function decorateChapterRow(row, track) {
 }
 
 async function showPlaylists() {
+  enterPage(() => showPlaylists());
   switchView("playlists");
   const container = el("view-playlists");
   container.innerHTML = `<div class="section-heading">Playlists</div><div class="grid" id="playlists-grid"></div>`;
@@ -1041,6 +1082,7 @@ async function showPlaylists() {
 }
 
 async function showPlaylistDetail(playlist) {
+  enterPage(() => showPlaylistDetail(playlist));
   switchView("playlist-detail");
   const container = el("view-playlist-detail");
   container.innerHTML = `
@@ -1049,7 +1091,7 @@ async function showPlaylistDetail(playlist) {
     <div id="playlist-actions"></div>
     <div id="playlist-track-list"></div>
   `;
-  el("playlist-back").onclick = () => showPlaylists();
+  el("playlist-back").onclick = () => goBack(showPlaylists);
   const actions = heroActions(() => api.getPlaylistItems(playlist.ratingKey));
   const more = document.createElement("button");
   more.className = "btn-secondary btn-icon";
@@ -1163,6 +1205,7 @@ function renderSimpleRow(title, sub, onClick) {
 }
 
 async function showLibrary() {
+  enterPage(() => showLibrary());
   switchView("library");
   const container = el("view-library");
   container.innerHTML = `<div class="section-heading">Library</div><div id="library-rows"></div>`;
@@ -1200,6 +1243,7 @@ async function showLibrary() {
 }
 
 async function showTagList(category) {
+  enterPage(() => showTagList(category));
   switchView("tag-list");
   const container = el("view-tag-list");
   container.innerHTML = `
@@ -1207,7 +1251,7 @@ async function showTagList(category) {
     <div class="section-heading">${esc(category.label)}</div>
     <div id="tag-list-rows"></div>
   `;
-  el("tag-list-back").onclick = () => showLibrary();
+  el("tag-list-back").onclick = () => goBack(showLibrary);
   const rows = el("tag-list-rows");
   const tags = await api.getFacet(musicSectionKey, category.facet, category.facetType);
   tags
@@ -1216,6 +1260,7 @@ async function showTagList(category) {
 }
 
 async function showTagDetail(category, tag) {
+  enterPage(() => showTagDetail(category, tag));
   switchView("tag-detail");
   const container = el("view-tag-detail");
   container.innerHTML = `
@@ -1223,7 +1268,7 @@ async function showTagDetail(category, tag) {
     <div class="section-heading">${esc(tag.title)}</div>
     <div class="grid" id="tag-detail-grid"></div>
   `;
-  el("tag-detail-back").onclick = () => showTagList(category);
+  el("tag-detail-back").onclick = () => goBack(() => showTagList(category));
   const grid = el("tag-detail-grid");
   const items = await api.getFilteredItems(musicSectionKey, category.filterField, tag.key, category.resultType);
   items.forEach(item => {
@@ -1232,6 +1277,7 @@ async function showTagDetail(category, tag) {
 }
 
 async function showAllTracks() {
+  enterPage(() => showAllTracks());
   switchView("all-tracks");
   const container = el("view-all-tracks");
   container.innerHTML = `<div class="section-heading">All Tracks</div><div id="all-tracks-list"></div>`;
@@ -1256,6 +1302,7 @@ ${TRACK_ACTIONS}
 }
 
 async function showFolder() {
+  enterPage(() => showFolder(), "folder");
   switchView("folder");
   const current = folderStack[folderStack.length - 1];
   const container = el("view-folder");
@@ -1321,6 +1368,7 @@ ${TRACK_ACTIONS}
 }
 
 async function showSearchResults(query) {
+  enterPage(() => showSearchResults(query), "search");
   const seq = ++searchSeq;
   switchView("search");
   const container = el("view-search");
@@ -2010,6 +2058,7 @@ function paintFsFavoriteToggle(track) {
 }
 
 async function showFavorites() {
+  enterPage(() => showFavorites());
   switchView("favorites");
   const container = el("view-favorites");
   container.innerHTML = `<div class="section-heading">Favorites</div><div id="favorites-list"><p style="color:var(--text-dim)">Loading…</p></div>`;
@@ -2848,6 +2897,7 @@ function settingGroup(title, rows) {
 }
 
 async function showSettings() {
+  enterPage(() => showSettings());
   switchView("settings");
   const container = el("view-settings");
   container.innerHTML = `<div class="section-heading">Settings</div><div id="settings-body"></div>`;
@@ -2913,6 +2963,7 @@ async function showSettings() {
 document.querySelectorAll(".nav-btn").forEach(btn => {
   btn.onclick = () => {
     const view = btn.dataset.view;
+    resetHistory();
     if (view === "home") showHome();
     if (view === "artists") showArtists();
     if (view === "albums") showAlbums();
@@ -3130,6 +3181,7 @@ async function boot(isRetry = false) {
     select.onchange = () => {
       musicSectionKey = select.value;
       store.musicSectionKey = musicSectionKey;
+      resetHistory();
       showHome();
     };
 
