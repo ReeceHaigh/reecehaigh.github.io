@@ -1048,3 +1048,22 @@ input[type=range]::-moz-range-thumb {
   to { filter: hue-rotate(360deg); }
 }
 body.disco { animation: discoHue 1.2s linear infinite !important; }
+
+/* ---------- Audiobook mode ---------- */
+.fs-book-controls { display: flex; justify-content: center; align-items: center; gap: 1.6em; margin: 0 0 0.8em; flex-shrink: 0; }
+.fs-book-controls.hidden { display: none; }
+.fs-book-controls button {
+  display: inline-flex; align-items: center; justify-content: center; gap: 0.35em;
+  background: rgba(255, 255, 255, 0.08); border: none; border-radius: 999px;
+  color: var(--text); padding: 0.5em 1em; font-size: 0.9em; font-weight: 600;
+}
+.fs-book-controls button:hover { background: rgba(255, 255, 255, 0.16); }
+.fs-book-controls .speed-btn { min-width: 4.2em; color: var(--accent); }
+.track-row { position: relative; }
+.track-row.done .title, .track-row.done .idx { color: var(--text-faint); }
+.chapter-progress {
+  position: absolute; left: 0.7em; right: 0.7em; bottom: 2px; height: 3px; border-radius: 3px;
+  background: linear-gradient(to right, var(--accent) var(--p, 0%), rgba(255, 255, 255, 0.12) var(--p, 0%));
+  pointer-events: none;
+}
+.album-header .sub.dim, .sub.dim { color: var(--text-faint); font-size: 0.9em; margin-top: 0.2em; }

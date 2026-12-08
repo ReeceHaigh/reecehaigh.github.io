@@ -44,6 +44,8 @@ const store = {
   set server(v) { v ? localStorage.setItem("plex_server", JSON.stringify(v)) : localStorage.removeItem("plex_server"); },
   get musicSectionKey() { return localStorage.getItem("plex_music_section"); },
   set musicSectionKey(v) { v ? localStorage.setItem("plex_music_section", v) : localStorage.removeItem("plex_music_section"); },
+  get bookRate() { const v = parseFloat(localStorage.getItem("plex_book_rate")); return v >= 0.5 && v <= 3 ? v : 1; },
+  set bookRate(v) { localStorage.setItem("plex_book_rate", String(v)); },
   get shuffle() { return localStorage.getItem("plex_shuffle") === "1"; },
   set shuffle(v) { localStorage.setItem("plex_shuffle", v ? "1" : "0"); },
   get repeatMode() { return localStorage.getItem("plex_repeat") || "off"; },
@@ -151,6 +153,15 @@ class PlexAPI {
     // Session-only (in-memory) cache for library-wide reads. Nothing is written
     // to browser storage, so it disappears when the tab is closed.
     this._cache = new Map(); // key -> { at, value: Promise }
+    // Music libraries that "All music libraries" (sectionKey "all") covers. Set at
+    // sign-in; audiobook libraries are left out of it on purpose.
+    this.musicKeys = [];
+  }
+
+  // Runs fn for one library, or for every library in "all" mode, flattening the lists.
+  _over(sectionKey, fn) {
+    if (sectionKey !== "all") return fn(sectionKey);
+    return Promise.all(this.musicKeys.map(fn)).then(lists => lists.flat());
   }
 
   // Returns the cached value for `key` while it is younger than ttlMs; otherwise
@@ -234,26 +245,28 @@ class PlexAPI {
 
   getArtists(sectionKey) {
     return this.cached(`artists:${sectionKey}`, 10 * MIN, () =>
-      this.get(`/library/sections/${sectionKey}/all`).then(c => c.Metadata || []));
+      this._over(sectionKey, k => this.get(`/library/sections/${k}/all`).then(c => c.Metadata || [])));
   }
 
   // One request for every album, instead of one getChildren() per artist.
   getAllAlbums(sectionKey) {
     return this.cached(`albums:${sectionKey}`, 10 * MIN, () =>
-      this.get(`/library/sections/${sectionKey}/all?type=9`).then(c => c.Metadata || []));
+      this._over(sectionKey, k => this.get(`/library/sections/${k}/all?type=9`).then(c => c.Metadata || [])));
   }
 
   getRecentlyAdded(sectionKey) {
     return this.cached(`recentAdded:${sectionKey}`, 2 * MIN, () =>
-      this.get(`/library/sections/${sectionKey}/recentlyAdded`).then(c => c.Metadata || []));
+      this._over(sectionKey, k => this.get(`/library/sections/${k}/recentlyAdded`).then(c => c.Metadata || []))
+        .then(items => sectionKey === "all" ? items.sort((a, b) => (b.addedAt || 0) - (a.addedAt || 0)) : items));
   }
 
   // Albums ordered by last play. Plex puts never-played albums last, so those
   // are filtered out client-side rather than relying on a filter query.
   getRecentlyPlayed(sectionKey) {
     return this.cached(`recentPlayed:${sectionKey}`, 30 * 1000, () =>
-      this.get(`/library/sections/${sectionKey}/all?type=9&sort=lastViewedAt:desc&X-Plex-Container-Start=0&X-Plex-Container-Size=40`)
-        .then(c => (c.Metadata || []).filter(a => a.lastViewedAt).slice(0, 20)));
+      this._over(sectionKey, k => this.get(`/library/sections/${k}/all?type=9&sort=lastViewedAt:desc&X-Plex-Container-Start=0&X-Plex-Container-Size=40`)
+        .then(c => c.Metadata || []))
+        .then(items => items.filter(a => a.lastViewedAt).sort((a, b) => b.lastViewedAt - a.lastViewedAt).slice(0, 20)));
   }
 
   getPlaylists() {
@@ -266,17 +279,20 @@ class PlexAPI {
   async searchAll(sectionKey, query) {
     const q = encodeURIComponent(query);
     const one = (type, size) =>
-      this.get(`/library/sections/${sectionKey}/search?query=${q}&type=${type}&X-Plex-Container-Start=0&X-Plex-Container-Size=${size}`)
-        .then(c => c.Metadata || []).catch(() => []);
+      this._over(sectionKey, k =>
+        this.get(`/library/sections/${k}/search?query=${q}&type=${type}&X-Plex-Container-Start=0&X-Plex-Container-Size=${size}`)
+          .then(c => c.Metadata || []).catch(() => []));
     const [artists, albums, tracks] = await Promise.all([one(8, 12), one(9, 12), one(10, 25)]);
     return { artists, albums, tracks };
   }
 
   // The most recently played track (seed for the Sonic Mix), or null.
   async getLastPlayedTrack(sectionKey) {
-    const c = await this.get(`/library/sections/${sectionKey}/all?type=10&sort=lastViewedAt:desc&X-Plex-Container-Start=0&X-Plex-Container-Size=1`);
-    const t = (c.Metadata || [])[0];
-    return t && t.lastViewedAt ? t : null;
+    const lists = await this._over(sectionKey, k =>
+      this.get(`/library/sections/${k}/all?type=10&sort=lastViewedAt:desc&X-Plex-Container-Start=0&X-Plex-Container-Size=1`)
+        .then(c => c.Metadata || []));
+    const t = lists.filter(x => x.lastViewedAt).sort((a, b) => b.lastViewedAt - a.lastViewedAt)[0];
+    return t || null;
   }
 
   getAllLeaves(ratingKey) {
@@ -333,6 +349,13 @@ class PlexAPI {
     return playlist;
   }
 
+  // Adds many tracks in chunks, keeping each request URL a sensible length.
+  async addManyToPlaylist(playlistRatingKey, ratingKeys) {
+    for (let i = 0; i < ratingKeys.length; i += 50) {
+      await this.addToPlaylist(playlistRatingKey, ratingKeys.slice(i, i + 50).join(","));
+    }
+  }
+
   async addToPlaylist(playlistRatingKey, ratingKey) {
     const machineId = await this.getMachineIdentifier();
     const uri = encodeURIComponent(`server://${machineId}/com.plexapp.plugins.library/library/metadata/${ratingKey}`);
@@ -359,13 +382,13 @@ class PlexAPI {
 
   getTrackCount(sectionKey) {
     return this.cached(`trackCount:${sectionKey}`, 10 * MIN, () =>
-      this.get(`/library/sections/${sectionKey}/all?type=10&X-Plex-Container-Start=0&X-Plex-Container-Size=0`)
-        .then(c => c.totalSize ?? 0));
+      this._over(sectionKey, k => this.get(`/library/sections/${k}/all?type=10&X-Plex-Container-Start=0&X-Plex-Container-Size=0`)
+        .then(c => c.totalSize ?? 0)).then(n => Array.isArray(n) ? n.reduce((a, b) => a + b, 0) : n));
   }
 
   getAllTracks(sectionKey) {
     return this.cached(`tracks:${sectionKey}`, 10 * MIN, () =>
-      this.get(`/library/sections/${sectionKey}/all?type=10`).then(c => c.Metadata || []));
+      this._over(sectionKey, k => this.get(`/library/sections/${k}/all?type=10`).then(c => c.Metadata || [])));
   }
 
   getFolder(sectionKey, parentId) {
@@ -384,6 +407,15 @@ class PlexAPI {
     const url = `${this.baseUrl}/:/scrobble?key=${ratingKey}&identifier=com.plexapp.plugins.library&X-Plex-Token=${this.token}`;
     fetch(url).catch(() => {});
     this.invalidate("recentPlayed:"); // so Home shows this album next time
+  }
+
+  // Saves the playback position to Plex (viewOffset), so a book resumes on any device.
+  reportTimeline(track, ms, state) {
+    const rk = track.ratingKey;
+    const url = `${this.baseUrl}/:/timeline?ratingKey=${rk}&key=${encodeURIComponent(`/library/metadata/${rk}`)}` +
+      `&identifier=com.plexapp.plugins.library&state=${state}&time=${ms}&duration=${track.duration || 0}` +
+      `&X-Plex-Client-Identifier=${store.clientId}&X-Plex-Product=${encodeURIComponent(PRODUCT)}&X-Plex-Token=${this.token}`;
+    fetch(url).catch(() => {});
   }
 
   getChildren(ratingKey) {
@@ -520,6 +552,17 @@ async function discoverServerOnce(token) {
 
 let api = null;
 let musicSectionKey = null;
+let sectionTitles = new Map(); // library key -> title
+
+// Audiobook libraries are recognised by name. Their tracks get speed + skip
+// controls, resume position and progress saved to Plex; they stay out of
+// "All music libraries" and the mixes.
+const isBookTitle = (t) => /audiobook/i.test(t || "");
+function isBookTrack(t) {
+  if (!t) return false;
+  const key = t.librarySectionID != null ? String(t.librarySectionID) : musicSectionKey;
+  return isBookTitle(sectionTitles.get(String(key)));
+}
 let queue = [];       // current list of tracks, natural order
 let order = [];       // playback order — indices into `queue`
 let orderPos = -1;    // position within `order`
@@ -640,8 +683,9 @@ function renderAlbumCard(album) {
 // Play / Shuffle buttons for albums, artists and playlists. `getTracks` may be
 // async (artists fetch every track on demand). Play starts in order and turns
 // shuffle off; Shuffle turns shuffle on and starts at a random track.
-function heroActions(getTracks) {
+function heroActions(getTracks, { menu } = {}) {
   const wrap = document.createElement("div");
+  wrap._book = false; // set by showAlbum once it knows the album is a book
   wrap.className = "hero-actions";
   wrap.innerHTML = `
     <button class="btn-primary" data-act="play">${icon("play")}<span>Play</span></button>
@@ -654,12 +698,43 @@ function heroActions(getTracks) {
       const tracks = await getTracks();
       if (!tracks || !tracks.length) return showToast("Nothing to play");
       setShuffle(shuffle);
-      playQueue(tracks, shuffle ? Math.floor(Math.random() * tracks.length) : 0);
+      const start = shuffle ? Math.floor(Math.random() * tracks.length) : (wrap._book ? bookResumeIndex(tracks) : 0);
+      playQueue(tracks, start);
     } catch (err) {
       showToast("Couldn't load tracks");
     }
   };
+  if (menu) {
+    const more = document.createElement("button");
+    more.className = "btn-secondary btn-icon";
+    more.title = "More";
+    more.setAttribute("aria-label", "More actions");
+    more.setAttribute("aria-haspopup", "menu");
+    more.innerHTML = icon("more");
+    more.onclick = async () => {
+      try {
+        const tracks = await getTracks();
+        if (!tracks || !tracks.length) return showToast("Nothing here yet");
+        showMenu(more, [
+          { label: "Play next", icon: "play-next", onClick: () => playNextMany(tracks) },
+          { label: "Add to queue", icon: "plus", onClick: () => addManyToQueue(tracks) },
+          { label: "Add to playlist…", icon: "playlist-add", onClick: () => openPlaylistPicker(tracks) },
+          ...menu(tracks),
+        ]);
+      } catch (e) {
+        showToast("Couldn't load tracks");
+      }
+    };
+    wrap.appendChild(more);
+  }
   return wrap;
+}
+
+// "1 hr 12 min" / "47 min"
+function fmtLong(ms) {
+  const mins = Math.round((ms || 0) / 60000);
+  const h = Math.floor(mins / 60), m = mins % 60;
+  return h ? `${h} hr${m ? ` ${m} min` : ""}` : `${m} min`;
 }
 
 function switchView(view) {
@@ -673,17 +748,17 @@ function switchView(view) {
 async function showHome() {
   switchView("home");
   const container = el("view-home");
+  const bookLib = musicSectionKey !== "all" && isBookTitle(sectionTitles.get(String(musicSectionKey)));
   container.innerHTML = `
-    <div class="section-heading">Mixes</div>
-    <div class="shelf" id="home-mixes"></div>
+    ${bookLib ? "" : `<div class="section-heading">Mixes</div><div class="shelf" id="home-mixes"></div>`}
     <div id="home-played" class="hidden">
-      <div class="section-heading">Recently Played</div>
+      <div class="section-heading">${bookLib ? "Continue listening" : "Recently Played"}</div>
       <div class="shelf" id="home-played-shelf"></div>
     </div>
     <div class="section-heading">Recently Added</div>
     <div class="grid" id="home-grid"></div>`;
   const grid = el("home-grid");
-  MIXES.forEach(m => el("home-mixes").appendChild(renderMixCard(m)));
+  if (!bookLib) MIXES.forEach(m => el("home-mixes").appendChild(renderMixCard(m)));
   // Recently played is a nice-to-have: if the request fails or nothing has been
   // played yet, the section just stays hidden.
   api.getRecentlyPlayed(musicSectionKey).then((albums) => {
@@ -815,13 +890,15 @@ async function showArtist(artist) {
   container.innerHTML = `
     <button class="back-btn" id="artist-back">&larr; Back</button>
     <div class="section-heading">${esc(artist.title)}</div>
+    <div class="sub dim" id="artist-stats" style="margin:-0.6em 0 0.8em"></div>
     <div id="artist-actions"></div>
     <div class="grid" id="artist-albums-grid"></div>
   `;
   el("artist-back").onclick = showArtists;
-  el("artist-actions").appendChild(heroActions(() => api.getAllLeaves(artist.ratingKey)));
+  el("artist-actions").appendChild(heroActions(() => api.getAllLeaves(artist.ratingKey), { menu: () => [] }));
   const grid = el("artist-albums-grid");
   const albums = await api.getChildren(artist.ratingKey);
+  el("artist-stats").textContent = `${albums.length} album${albums.length === 1 ? "" : "s"}`;
   albums
     .sort((a, b) => (a.originallyAvailableAt || "").localeCompare(b.originallyAvailableAt || ""))
     .forEach(al => grid.appendChild(renderAlbumCard(al)));
@@ -837,15 +914,21 @@ async function showAlbum(album) {
       <div>
         <h2>${esc(album.title)}</h2>
         <div class="sub">${esc(album.parentTitle)}${album.year ? " · " + esc(album.year) : ""}</div>
+        <div class="sub dim" id="album-stats"></div>
         <div id="album-actions"></div>
       </div>
     </div>
     <div id="track-list"></div>
   `;
   el("album-back").onclick = () => showAlbums();
-  el("album-actions").appendChild(heroActions(() => api.getChildren(album.ratingKey)));
+  el("album-actions").appendChild(heroActions(() => api.getChildren(album.ratingKey), {
+    menu: (tracks) => tracks[0] && tracks[0].grandparentRatingKey
+      ? [{ divider: true }, { label: "Go to artist", icon: "artist", onClick: () => goToArtist(tracks[0]) }]
+      : [],
+  }));
 
   const tracks = await api.getChildren(album.ratingKey);
+  el("album-stats").textContent = `${tracks.length} track${tracks.length === 1 ? "" : "s"} · ${fmtLong(tracks.reduce((n, t) => n + (t.duration || 0), 0))}`;
   const list = el("track-list");
   tracks.forEach((track, i) => {
     const row = document.createElement("div");
@@ -861,8 +944,31 @@ ${TRACK_ACTIONS}
     wireAddToQueueButton(row, track);
     wireAddToPlaylistButton(row, track);
     wireFavoriteButton(row, track);
+    decorateChapterRow(row, track);
     list.appendChild(row);
   });
+  // Books: the Play button continues where you left off and Shuffle makes no sense.
+  if (tracks.some(isBookTrack)) {
+    const actions = el("album-actions").firstElementChild;
+    if (actions) {
+      actions._book = true;
+      const started = tracks.some(t => t.viewOffset > 0 || t.viewCount);
+      actions.querySelector('[data-act="play"] span').textContent = started ? "Continue" : "Start";
+      actions.querySelector('[data-act="shuffle"]').classList.add("hidden");
+    }
+  }
+}
+
+// Finished chapters dim; partly played ones get a thin progress bar.
+function decorateChapterRow(row, track) {
+  if (!isBookTrack(track)) return;
+  if (track.viewCount) row.classList.add("done");
+  else if (track.viewOffset > 0 && track.duration) {
+    const bar = document.createElement("div");
+    bar.className = "chapter-progress";
+    bar.style.setProperty("--p", `${Math.min(100, (track.viewOffset / track.duration) * 100)}%`);
+    row.appendChild(bar);
+  }
 }
 
 async function showPlaylists() {
@@ -1007,6 +1113,10 @@ async function showLibrary() {
   const container = el("view-library");
   container.innerHTML = `<div class="section-heading">Library</div><div id="library-rows"></div>`;
   const rows = el("library-rows");
+  if (musicSectionKey === "all") {
+    rows.innerHTML = `<p style="color:var(--text-dim)">Genres, moods, labels and folders belong to one library. Pick a single library in the dropdown to browse them.</p>`;
+    return;
+  }
 
   LIBRARY_CATEGORIES.forEach(async (cat) => {
     const row = renderSimpleRow(cat.label, "…", () => showTagList(cat));
@@ -1226,8 +1336,14 @@ function playCurrent() {
   const part = track.Media?.[0]?.Part?.[0];
   if (!part) return;
 
+  reportBookProgress("stopped"); // the chapter we're leaving (no-op for music)
   audio.pause();
   audio.src = api.streamUrl(part);
+  // Books pick up where they were left (not within the first 5s or last 15s).
+  if (isBookTrack(track) && track.viewOffset > 5000 && track.viewOffset < (track.duration || 0) - 15000) {
+    const at = track.viewOffset / 1000;
+    audio.addEventListener("loadedmetadata", () => { audio.currentTime = at; }, { once: true });
+  }
   audio.play().catch(() => {});
   syncNowPlayingUI(track);
   highlightPlayingRow(track.ratingKey);
@@ -1314,7 +1430,65 @@ function applyArtColors(url) {
   img.src = url;
 }
 
+// ---------- Audiobook mode: speed, skip, progress ----------
+
+const BOOK_RATES = [0.75, 1, 1.25, 1.5, 1.75, 2];
+let lastProgressReport = 0;
+let playingTrack = null; // the track currently loaded in `audio` (queue pointers move before playback does)
+
+// playbackRate resets when a new source loads, so defaultPlaybackRate is set too.
+function applyRateFor(track) {
+  const book = isBookTrack(track);
+  const rate = book ? store.bookRate : 1;
+  [audioA, audioB].forEach((a) => { a.defaultPlaybackRate = rate; a.playbackRate = rate; });
+  el("fs-book-controls").classList.toggle("hidden", !book);
+  el("fs-speed").textContent = `${rate}×`;
+}
+// (openSpeedMenu passes the current track; guard for an empty queue)
+
+function skipBy(seconds) {
+  if (!audio.duration) return;
+  audio.currentTime = Math.min(audio.duration, Math.max(0, audio.currentTime + seconds));
+}
+
+function openSpeedMenu() {
+  showMenu(el("fs-speed"), BOOK_RATES.map((r) => ({
+    label: `${r}×`,
+    icon: "clock",
+    active: r === store.bookRate,
+    onClick: () => { store.bookRate = r; applyRateFor(playingTrack); },
+  })));
+}
+
+// Saves position for the current book chapter. `stopped` is sent when a chapter
+// ends or the user moves on, so Plex clears or finalises its resume point.
+function reportBookProgress(state) {
+  const track = playingTrack;
+  if (!track || !isBookTrack(track) || !audio.duration) return;
+  const ms = Math.round(audio.currentTime * 1000);
+  track.viewOffset = ms; // so replaying it this session resumes here too
+  api.reportTimeline(track, ms, state);
+  lastProgressReport = Date.now();
+}
+
+// First chapter in progress, else the first not yet finished, else the start.
+function bookResumeIndex(tracks) {
+  const inProgress = tracks.findIndex(t => t.viewOffset > 0 && !t.viewCount);
+  if (inProgress >= 0) return inProgress;
+  const unplayed = tracks.findIndex(t => !t.viewCount);
+  return unplayed >= 0 ? unplayed : 0;
+}
+
+// A finished chapter: tell Plex it's done and drop its local resume point.
+function finishBookChapter(t) {
+  if (!t || !isBookTrack(t)) return;
+  api.reportTimeline(t, t.duration || 0, "stopped");
+  t.viewOffset = undefined;
+  t.viewCount = (t.viewCount || 0) + 1;
+}
+
 function syncNowPlayingUI(track) {
+  playingTrack = track;
   const artist = track.grandparentTitle || track.originalTitle || "";
   const artUrl = api.thumbUrl(track.parentThumb || track.thumb, 80);
   const artUrlLarge = api.thumbUrl(track.parentThumb || track.thumb, 600);
@@ -1329,6 +1503,7 @@ function syncNowPlayingUI(track) {
   el("fs-art").src = artUrlLarge;
   el("now-playing-full").style.setProperty("--fs-art", `url("${artUrlLarge}")`);
 
+  applyRateFor(track);
   setPlayIcon(true);
   updateMediaSessionMetadata(track, artUrlLarge);
   loadLyricsForTrack(track);
@@ -1451,6 +1626,20 @@ function addToQueue(track) {
   queue.push(track);
   order.push(queue.length - 1);
   showToast(`Added "${track.title}" to queue`);
+  queueChanged();
+}
+
+function addManyToQueue(tracks) {
+  tracks.forEach((t) => { queue.push(t); order.push(queue.length - 1); });
+  showToast(`Added ${tracks.length} tracks to queue`);
+  queueChanged();
+}
+
+function playNextMany(tracks) {
+  if (!queue.length) { playQueue(tracks, 0); return; }
+  const idx = tracks.map((t) => { queue.push(t); return queue.length - 1; });
+  order.splice(orderPos + 1, 0, ...idx);
+  showToast(`Playing ${tracks.length} tracks next`);
   queueChanged();
 }
 
@@ -1790,10 +1979,11 @@ ${TRACK_ACTIONS}
 
 // ---------- "Add to playlist" picker ----------
 
-let playlistPickerTrack = null;
+let playlistPickerTracks = [];
 
-async function openPlaylistPicker(track) {
-  playlistPickerTrack = track;
+// Accepts one track or a list (e.g. a whole album).
+async function openPlaylistPicker(trackOrTracks) {
+  playlistPickerTracks = Array.isArray(trackOrTracks) ? trackOrTracks : [trackOrTracks];
   el("playlist-picker-new-name").value = "";
   el("playlist-picker-backdrop").classList.remove("hidden");
   el("playlist-picker").classList.remove("hidden");
@@ -1815,30 +2005,32 @@ async function openPlaylistPicker(track) {
 }
 
 function closePlaylistPicker() {
-  playlistPickerTrack = null;
+  playlistPickerTracks = [];
   el("playlist-picker-backdrop").classList.add("hidden");
   el("playlist-picker").classList.add("hidden");
 }
 
+const trackWord = (tracks) => tracks.length === 1 ? `"${tracks[0].title}"` : `${tracks.length} tracks`;
+
 async function addTrackToExistingPlaylist(playlist) {
-  const track = playlistPickerTrack;
-  if (!track) return;
+  const tracks = playlistPickerTracks;
+  if (!tracks.length) return;
   closePlaylistPicker();
   try {
-    await api.addToPlaylist(playlist.ratingKey, track.ratingKey);
-    showToast(`Added "${track.title}" to ${playlist.title}`);
+    await api.addManyToPlaylist(playlist.ratingKey, tracks.map(t => t.ratingKey));
+    showToast(`Added ${trackWord(tracks)} to ${playlist.title}`);
   } catch (e) {
     showToast(`Couldn't add to ${playlist.title}`);
   }
 }
 
 async function createPlaylistWithTrack(title) {
-  const track = playlistPickerTrack;
-  if (!track) return;
+  const tracks = playlistPickerTracks;
+  if (!tracks.length) return;
   closePlaylistPicker();
   try {
-    await api.createPlaylist(title, track.ratingKey);
-    showToast(`Created playlist "${title}"`);
+    await api.createPlaylistFromTracks(title, tracks.map(t => t.ratingKey));
+    showToast(`Created playlist "${title}" with ${trackWord(tracks)}`);
   } catch (e) {
     showToast(`Couldn't create playlist "${title}"`);
   }
@@ -2140,6 +2332,7 @@ function advanceTransitionState() {
 }
 
 function completeSwap(oldEl) {
+  if (!oldEl.ended) finishBookChapter(playingTrack); // crossfaded out before it ended
   oldEl.pause();
   oldEl.removeAttribute("src");
   oldEl.load();
@@ -2186,7 +2379,7 @@ function onActiveTimeUpdate() {
     preloadTriggered = true;
     prepareStandby();
   }
-  if (crossfadeOn && !crossfadeTriggered && remaining <= CROSSFADE_SECONDS) {
+  if (crossfadeOn && !crossfadeTriggered && remaining <= CROSSFADE_SECONDS && !isBookTrack(track)) {
     crossfadeTriggered = true;
     beginCrossfade(remaining);
   }
@@ -2194,6 +2387,7 @@ function onActiveTimeUpdate() {
 
 function onActiveEnded() {
   cancelCrossfade();
+  finishBookChapter(playingTrack);
   if (sleep.mode === "track") {
     cancelSleep();
     audio.pause();
@@ -2235,7 +2429,7 @@ function onActiveEnded() {
   });
   elx.addEventListener("pause", (e) => {
     if (e.target !== audio) return;
-    if (!audio.ended) interruptCrossfade();
+    if (!audio.ended) { interruptCrossfade(); reportBookProgress("paused"); }
     setPlayIcon(false);
     if ("mediaSession" in navigator) navigator.mediaSession.playbackState = "paused";
     savePlaybackState();
@@ -2250,6 +2444,7 @@ function onActiveEnded() {
   onActiveTimeUpdate();
   if (!audio.duration) return;
   const pct = (audio.currentTime / audio.duration) * 100;
+  if (Date.now() - lastProgressReport > 20000) reportBookProgress("playing");
   el("np-seek").value = pct;
   el("fs-seek").value = pct;
   paintRange(el("np-seek"));
@@ -2457,6 +2652,9 @@ el("fs-seek").oninput = (e) => {
 el("fs-collapse").onclick = closeNowPlayingFull;
 el("fs-lyrics-toggle").onclick = () => showFsView(fsViewMode === "lyrics" ? "now-playing" : "lyrics");
 el("fs-sleep-toggle").onclick = openSleepMenu;
+el("fs-back15").onclick = () => skipBy(-15);
+el("fs-fwd30").onclick = () => skipBy(30);
+el("fs-speed").onclick = openSpeedMenu;
 el("fs-more-toggle").onclick = () => {
   const track = queue[order[orderPos]];
   if (track) showMenu(el("fs-more-toggle"), trackMenuItems(track));
@@ -2484,6 +2682,8 @@ function updateMediaSessionMetadata(track, artUrl) {
 if ("mediaSession" in navigator) {
   navigator.mediaSession.setActionHandler("play", () => audio.play());
   navigator.mediaSession.setActionHandler("pause", () => audio.pause());
+  navigator.mediaSession.setActionHandler("seekbackward", (d) => skipBy(-(d.seekOffset || 15)));
+  navigator.mediaSession.setActionHandler("seekforward", (d) => skipBy(d.seekOffset || 30));
   navigator.mediaSession.setActionHandler("previoustrack", prevTrack);
   navigator.mediaSession.setActionHandler("nexttrack", () => advance(false));
   navigator.mediaSession.setActionHandler("seekto", (details) => {
@@ -2605,7 +2805,7 @@ el("logout-btn").onclick = () => {
 // — visibilitychange is what actually catches that case in practice.
 window.addEventListener("beforeunload", savePlaybackState);
 document.addEventListener("visibilitychange", () => {
-  if (document.hidden) savePlaybackState();
+  if (document.hidden) { savePlaybackState(); if (!audio.paused) reportBookProgress("playing"); }
 });
 
 // Views fetch from Plex without individual try/catch; surface failures instead
@@ -2641,9 +2841,13 @@ async function boot(isRetry = false) {
 
     const sections = await api.getMusicSections();
     if (!sections.length) throw new Error("No music library found on this server");
+    sectionTitles = new Map(sections.map(s => [String(s.key), s.title]));
+    api.musicKeys = sections.filter(s => !isBookTitle(s.title)).map(s => s.key);
+    const canMerge = api.musicKeys.length > 1;
 
     let sectionKey = store.musicSectionKey;
-    if (!sectionKey || !sections.some(s => s.key === sectionKey)) {
+    const valid = (k) => sections.some(s => s.key === k) || (k === "all" && canMerge);
+    if (!sectionKey || !valid(sectionKey)) {
       sectionKey = sections[0].key;
       store.musicSectionKey = sectionKey;
     }
@@ -2651,6 +2855,13 @@ async function boot(isRetry = false) {
 
     const select = el("library-select");
     select.innerHTML = "";
+    if (canMerge) {
+      const all = document.createElement("option");
+      all.value = "all";
+      all.textContent = "All music libraries";
+      if (sectionKey === "all") all.selected = true;
+      select.appendChild(all);
+    }
     sections.forEach(s => {
       const opt = document.createElement("option");
       opt.value = s.key;
